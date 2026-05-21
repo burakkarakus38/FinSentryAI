@@ -1,0 +1,105 @@
+version: '3.8'
+
+services:
+  # Database Service (Fully Encrypted & Air-Gapped)
+  postgres:
+    image: postgres:16-alpine
+    container_name: finsentry_db
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - finsentry_internal
+
+  # Redis Cache & Broker Service (Air-Gapped)
+  redis:
+    image: redis:7-alpine
+    container_name: finsentry_redis
+    restart: always
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - finsentry_internal
+
+  # FastAPI Backend Service (Internal Gateway)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: finsentry_backend
+    restart: always
+    volumes:
+      - ./uploads:/app/uploads
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - SECRET_KEY=${SECRET_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - finsentry_internal
+
+  # Celery ML / Background Worker Service (Air-Gapped)
+  worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: finsentry_worker
+    restart: always
+    volumes:
+      - ./uploads:/app/uploads
+    environment:
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - SECRET_KEY=${SECRET_KEY}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - finsentry_internal
+
+  # Next.js Frontend Service (Single Public Gateway)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: finsentry_frontend
+    restart: always
+    ports:
+      - "${FRONTEND_PORT}:3000"
+    depends_on:
+      - backend
+    networks:
+      - finsentry_internal
+      - finsentry_public
+
+networks:
+  # Strict Internal Network (No outbound or inbound internet access allowed)
+  finsentry_internal:
+    internal: true
+  # Standard Bridge Network for client-side web browser entry
+  finsentry_public:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
